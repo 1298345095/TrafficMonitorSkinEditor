@@ -1,0 +1,63 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Release (${{ matrix.platform }})
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [Win32, x64]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build solution
+        shell: pwsh
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $msbuild = & $vswhere -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.Component.MSBuild Microsoft.VisualStudio.Component.VC.ATLMFC -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) {
+            throw 'Visual Studio 2022 MSBuild with MFC was not found.'
+          }
+          New-Item -ItemType Directory -Force -Path "lib\${env:PLATFORM}_Release" | Out-Null
+          & $msbuild TrafficMonitorSkinEditor.sln /m /t:Build /p:Configuration=Release "/p:Platform=$env:PLATFORM" /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Prepare artifacts
+        shell: pwsh
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          $output = "bin\${env:PLATFORM}_Release"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          foreach ($file in @('TrafficMonitorSkinEditor.exe', 'TrafficMonitorSkinEditor2.exe', 'CommonTools.dll', 'SciLexer.dll')) {
+            $source = Join-Path $output $file
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+              throw "Missing required file: $source"
+            }
+            Copy-Item -LiteralPath $source -Destination dist
+          }
+
+      - name: Upload release binaries
+        uses: actions/upload-artifact@v6
+        with:
+          name: TrafficMonitorSkinEditor-${{ matrix.platform }}-Release
+          path: dist/
+          if-no-files-found: error
